@@ -41,13 +41,6 @@
       </form>
       <p id="bank-status" aria-live="polite"></p>
     </article>
-
-    <article>
-      <p><b>重複の候補</b></p>
-      <p id="merge-status" aria-live="polite"></p>
-      <ul id="merge-list"></ul>
-      <button type="button" id="merge-reload">再確認</button>
-    </article>
   </main>
   <footer>
     <small>Money27Assistants</small>
@@ -299,67 +292,6 @@
     function describeRow({ date, amount, detail, from, to, tag, bankMemo }) {
       return [date, `@${amount.toLocaleString()}`, detail, `(${from} -> ${to})`, tag, bankMemo].filter(Boolean).join(" ");
     }
-
-    function mergeItem(candidate) {
-      const item = document.createElement("li");
-      const line = (label, row) => {
-        const div = document.createElement("div");
-        div.textContent = `${label}: ${describeRow(row)}`;
-        return div;
-      };
-      const button = (label, action) => {
-        const element = document.createElement("button");
-        element.type = "button";
-        element.textContent = label;
-        element.style.width = "auto";
-        element.style.marginRight = "0.5rem";
-        element.addEventListener("click", () => resolveCandidate(action, candidate));
-        return element;
-      };
-      item.append(
-        line("手動", candidate.manual),
-        line("銀行", candidate.bank),
-        button("統合する", "mergeTransactions"),
-        button("別々の記録", "dismissMergeCandidate"),
-      );
-      return item;
-    }
-
-    // Each load or action replaces the whole list, so the buttons are locked while one is running.
-    function lockMerge(locked) {
-      $("merge-reload").disabled = locked;
-      $("merge-list").querySelectorAll("button").forEach((button) => (button.disabled = locked));
-    }
-
-    async function loadMergeCandidates() {
-      lockMerge(true);
-      $("merge-status").textContent = "重複を確認中…";
-      try {
-        const candidates = await gateway.getMergeCandidates();
-        $("merge-list").replaceChildren(...candidates.map(mergeItem));
-        $("merge-status").textContent = candidates.length
-          ? "統合すると、日付は銀行側になり、詳細は手動側が残ります。"
-          : "重複の候補はありません。";
-        lockMerge(false);
-      } catch (error) {
-        $("merge-status").textContent = `❌重複の確認に失敗: ${error.message}`;
-        $("merge-reload").disabled = false;
-      }
-    }
-
-    async function resolveCandidate(action, candidate) {
-      lockMerge(true);
-      $("merge-status").textContent = "🔥処理中…";
-      try {
-        await gateway[action](candidate);
-        await loadMergeCandidates();
-      } catch (error) {
-        $("merge-status").textContent = `❌失敗: ${error.message}`;
-        lockMerge(false);
-      }
-    }
-
-    $("merge-reload").addEventListener("click", loadMergeCandidates);
 
     // Bank history import. The text is kept on failure so that it can be retried.
     const bankText = $("bank-text");
