@@ -151,6 +151,15 @@
       return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     }
 
+    /**
+     * @param {Date} date
+     * @return {string}
+     */
+    function convertDate(date){
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(date.getFullYear() % 100)}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}`;
+    }
+
     // Items offered by the knowledge section. Empty until loaded.
     let knowledgeItems = [];
 
@@ -211,7 +220,8 @@
     // Saving is slow on GAS, so clear the input at once and report the result in the log.
     async function register(from, to) {
       const text = $("entry").value;
-      const transaction = { date: $("date").value, ...parseEntry(text), from, to };
+      const [year, month, day] = $("date").value.split("-").map(Number);
+      const transaction = { date: convertDate(new Date(year, month - 1, day)), ...parseEntry(text), from, to };
       const summary = `${transaction.date} @${transaction.amount.toLocaleString()} ${transaction.detail} (${from} -> ${to})`;
       const item = document.createElement("li");
       item.textContent = `🔥登録中 ${summary}`;

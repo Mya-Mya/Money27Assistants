@@ -1,40 +1,120 @@
-const LEDGER_SHEET_NAME = "LedgerTable";
-const LEDGER_COLUMNS = ["Date", "Amount", "Detail", "Tag", "From", "To", "BankReference", "ApprovalRequired"];
+
+const LEDGER_COLUMNS = ["Date", "Amount", "Detail", "From", "To", "Tag", "BankMemo"];
 
 /**
- * Add one LedgerTransaction and keep the table sorted by Date (newest first).
- * @param {{date: string, amount: number, detail: string, from: string, to: string}} transaction
+ * @typedef {object} Transaction
+ * @property {string} date
+ * @property {number} amount
+ * @property {string} detail
+ * @property {string} from
+ * @property {string} to
+ * @property {string} tag
+ * @property {string} bankMemo
  */
-function appendLedgerTransaction(transaction) {
-  const { date, amount, detail, from, to } = validateTransaction(transaction);
 
+/**
+ * Add transactions to LedgerTable without any duplicate check.
+ * @param {Transaction[]} transactions
+ */
+function appendLedgerTransactions(transactions) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
     const sheet = getLedgerSheet(spreadsheet);
-    const day = Utilities.parseDate(date, spreadsheet.getSpreadsheetTimeZone(), "yyyy-MM-dd");
-
-    // Insert at the top so that the newest entry comes first among the same date.
-    sheet.insertRowAfter(1);
-    const row = sheet.getRange(2, 1, 1, LEDGER_COLUMNS.length);
-    row.clearFormat().clearDataValidations();
-    row.setValues([[day, amount, asText(detail), "", asText(from), asText(to), "", false]]);
-    sheet.getRange(2, 1).setNumberFormat("yy.mm.dd");
-    sheet.getRange(2, 2).setNumberFormat("#,##0");
-    sheet.getRange(2, LEDGER_COLUMNS.length).insertCheckboxes();
-
-    sheet
-      .getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn())
-      .sort({ column: 1, ascending: false });
+    writeLedgerTransactions(sheet, timeZone, transactions);
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
-  return { date, amount, detail, from, to };
 }
 
+/**
+ * Add transactions to LedgerTable, skipping any that are already there.
+ * A transaction is a duplicate when its date, amount and BankMemo all match an existing row.
+ * Detail, From, To and Tag are not compared, because they can be edited by hand.
+ * @param {Transaction[]} transactions
+ * @returns {{added: number, skipped: number}}
+ */
+function appendNewLedgerTransactions(transactions) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const sheet = getLedgerSheet(spreadsheet);
+
+    const lastRow = sheet.getLastRow();
+    const existing = lastRow > 1
+      ? sheet.getRange(2, 1, lastRow - 1, LEDGER_COLUMNS.length).getValues()
+      : [];
+    const keys = new Set(existing.map((row) => ledgerKey(row[0], row[1], row[6], timeZone)));
+
+    const fresh = [];
+    transactions.forEach((transaction) => {
+      const key = ledgerKey(transaction.date, transaction.amount, transaction.bankMemo, timeZone);
+      if (keys.has(key)) return;
+      keys.add(key);
+      fresh.push(transaction);
+    });
+
+    writeLedgerTransactions(sheet, timeZone, fresh);
+    SpreadsheetApp.flush();
+    return { added: fresh.length, skipped: transactions.length - fresh.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Put transactions at the top of LedgerTable (row 2 onward) and sort the table by date, newest first.
+ * The caller must hold the script lock.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @param {string} timeZone
+ * @param {Transaction[]} transactions
+ */
+function writeLedgerTransactions(sheet, timeZone, transactions) {
+  if (!transactions.length) return;
+
+  sheet.insertRowsAfter(1, transactions.length);
+  const values = transactions.map((transaction) => transactionToSheetValues(transaction, timeZone)[0]);
+  const body = sheet.getRange(2, 1, values.length, LEDGER_COLUMNS.length);
+  body.clearFormat().clearDataValidations().setValues(values);
+  sheet.getRange(2, 1, values.length, 1).setNumberFormat("yy.mm.dd");
+  sheet.getRange(2, 2, values.length, 1).setNumberFormat("#,##0");
+
+  sheet
+    .getRange(2, 1, sheet.getLastRow() - 1, LEDGER_COLUMNS.length)
+    .sort({ column: 1, ascending: false });
+}
+
+/**
+ * Key used to recognise a transaction that is already in LedgerTable.
+ * @param {Date|string|number} date a Date from the sheet, or a yyyy.MM.dd / yyyymmdd string
+ * @param {number|string} amount
+ * @param {string} bankMemo
+ * @param {string} timeZone
+ * @returns {string}
+ */
+function ledgerKey(date, amount, bankMemo, timeZone) {
+  return [toDayString(date, timeZone), Number(amount), String(bankMemo ?? "").trim()].join("|");
+}
+
+// Returns yyyymmdd. Accepts a Date, or a string of digits (yymmdd, yyyymmdd, or yy.MM.dd / yyyy.MM.dd).
+function toDayString(value, timeZone) {
+  if (value instanceof Date) return Utilities.formatDate(value, timeZone, "yyyyMMdd");
+  const digits = String(value).replace(/\D/g, "");
+  return digits.length === 6 ? `20${digits}` : digits;
+}
+
+/**
+ *
+ * @param {GoogleAppsScript.Spreadsheet.SpreadsheetApp} spreadsheet
+ * @returns {GoogleAppsScript.Spreadsheet.Sheet}
+ */
 function getLedgerSheet(spreadsheet) {
+  const LEDGER_SHEET_NAME = "LedgerTable";
   let sheet = spreadsheet.getSheetByName(LEDGER_SHEET_NAME);
   if (!sheet) {
     sheet = spreadsheet.insertSheet(LEDGER_SHEET_NAME);
@@ -50,19 +130,19 @@ function getLedgerSheet(spreadsheet) {
   return sheet;
 }
 
-function validateTransaction(transaction) {
-  const date = String(transaction.date || "");
-  const amount = Number(transaction.amount);
-  const detail = String(transaction.detail || "").trim();
-  const from = String(transaction.from || "").trim();
-  const to = String(transaction.to || "").trim();
-
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("日付が不正です。");
-  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("値段が不正です。");
-  if (!from || !to) throw new Error("From と To を指定してください。");
-  if (from === to) throw new Error("From と To が同じ場合は Transaction になりません。");
-  return { date, amount, detail, from, to };
+/**
+ *
+ * @param {Transaction} transaction
+ * @param {string} timeZone
+ * @returns {any[][]}
+ */
+function transactionToSheetValues(transaction, timeZone) {
+  const { date, amount, detail, from, to, tag, bankMemo } = transaction;
+  if (!/^\d{2}\.\d{2}\.\d{2}$/.test(date)) throw new Error(`Invalid date format: got ${date}`);
+  if (!from || !to) throw new Error(`from and to needs values.`);
+  return [[Utilities.parseDate(date, timeZone, "yy.MM.dd"), amount, asText(detail), asText(from), asText(to), asText(tag), bankMemo]];
 }
+
 
 // Prevent user input from being evaluated as a formula.
 function asText(value) {

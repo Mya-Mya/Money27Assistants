@@ -6,12 +6,12 @@ function doGet() {
 
 // Called from the page through google.script.run.
 function addTransaction(transaction) {
-  return appendLedgerTransaction(transaction);
+  return appendLedgerTransactions([transaction]);
 }
 
 // Called from the page through google.script.run.
 function addBankHistory(text) {
-  return appendBankHistory(text);
+  return appendBankHistoryToLedger(text);
 }
 
 // Called from the page through google.script.run.
