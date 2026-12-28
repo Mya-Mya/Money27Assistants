@@ -3,7 +3,7 @@ const LEDGER_COLUMNS = ["Date", "Amount", "Detail", "From", "To", "Tag", "BankMe
 
 /**
  * @typedef {object} Transaction
- * @property {string} date
+ * @property {Date} date
  * @property {number} amount
  * @property {string} detail
  * @property {string} from
@@ -13,21 +13,30 @@ const LEDGER_COLUMNS = ["Date", "Amount", "Detail", "From", "To", "Tag", "BankMe
  */
 
 /**
- * Add transactions to LedgerTable without any duplicate check.
- * @param {Transaction[]} transactions
+ * Run fn with the script lock held. Flushes the spreadsheet afterwards.
+ * @template T
+ * @param {(sheet: GoogleAppsScript.Spreadsheet.Sheet, timeZone: string) => T} fn
+ * @returns {T}
  */
-function appendLedgerTransactions(transactions) {
+function withLedgerLock(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    const timeZone = spreadsheet.getSpreadsheetTimeZone();
-    const sheet = getLedgerSheet(spreadsheet);
-    writeLedgerTransactions(sheet, timeZone, transactions);
+    const result = fn(getLedgerSheet(spreadsheet), spreadsheet.getSpreadsheetTimeZone());
     SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Add transactions to LedgerTable without any duplicate check.
+ * @param {Transaction[]} transactions
+ */
+function appendLedgerTransactions(transactions) {
+  withLedgerLock((sheet) => writeLedgerTransactions(sheet, transactions));
 }
 
 /**
@@ -38,18 +47,10 @@ function appendLedgerTransactions(transactions) {
  * @returns {{added: number, skipped: number}}
  */
 function appendNewLedgerTransactions(transactions) {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
-  try {
-    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    const timeZone = spreadsheet.getSpreadsheetTimeZone();
-    const sheet = getLedgerSheet(spreadsheet);
-
-    const lastRow = sheet.getLastRow();
-    const existing = lastRow > 1
-      ? sheet.getRange(2, 1, lastRow - 1, LEDGER_COLUMNS.length).getValues()
-      : [];
-    const keys = new Set(existing.map((row) => ledgerKey(row[0], row[1], row[6], timeZone)));
+  return withLedgerLock((sheet, timeZone) => {
+    const keys = new Set(
+      readLedgerRows(sheet).map((row) => ledgerKey(row.date, row.amount, row.bankMemo, timeZone)),
+    );
 
     const fresh = [];
     transactions.forEach((transaction) => {
@@ -59,39 +60,64 @@ function appendNewLedgerTransactions(transactions) {
       fresh.push(transaction);
     });
 
-    writeLedgerTransactions(sheet, timeZone, fresh);
-    SpreadsheetApp.flush();
+    writeLedgerTransactions(sheet, fresh);
     return { added: fresh.length, skipped: transactions.length - fresh.length };
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
 /**
  * Put transactions at the top of LedgerTable (row 2 onward) and sort the table by date, newest first.
  * The caller must hold the script lock.
  * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
- * @param {string} timeZone
  * @param {Transaction[]} transactions
  */
-function writeLedgerTransactions(sheet, timeZone, transactions) {
+function writeLedgerTransactions(sheet, transactions) {
   if (!transactions.length) return;
 
   sheet.insertRowsAfter(1, transactions.length);
-  const values = transactions.map((transaction) => transactionToSheetValues(transaction, timeZone)[0]);
+  const values = transactions.map((transaction) => transactionToSheetValues(transaction)[0]);
   const body = sheet.getRange(2, 1, values.length, LEDGER_COLUMNS.length);
   body.clearFormat().clearDataValidations().setValues(values);
   sheet.getRange(2, 1, values.length, 1).setNumberFormat("yy.mm.dd");
   sheet.getRange(2, 2, values.length, 1).setNumberFormat("#,##0");
 
+  sortLedgerByDate(sheet);
+}
+
+/**
+ * Sort the rows below the header by date, newest first.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ */
+function sortLedgerByDate(sheet) {
+  if (sheet.getLastRow() < 2) return;
   sheet
     .getRange(2, 1, sheet.getLastRow() - 1, LEDGER_COLUMNS.length)
     .sort({ column: 1, ascending: false });
 }
 
 /**
+ * Read the rows below the header. The row at index i is on sheet row i + 2.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @returns {Transaction[]} in sheet order
+ */
+function readLedgerRows(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  return sheet.getRange(2, 1, lastRow - 1, LEDGER_COLUMNS.length).getValues()
+    .map(([date, amount, detail, from, to, tag, bankMemo]) => ({
+      date,
+      amount: Number(amount),
+      detail: String(detail),
+      from: String(from),
+      to: String(to),
+      tag: String(tag),
+      bankMemo: String(bankMemo).trim(),
+    }));
+}
+
+/**
  * Key used to recognise a transaction that is already in LedgerTable.
- * @param {Date|string|number} date a Date from the sheet, or a yyyy.MM.dd / yyyymmdd string
+ * @param {Date|*} date the Date of a row; a blank or text cell is compared as it is
  * @param {number|string} amount
  * @param {string} bankMemo
  * @param {string} timeZone
@@ -101,11 +127,33 @@ function ledgerKey(date, amount, bankMemo, timeZone) {
   return [toDayString(date, timeZone), Number(amount), String(bankMemo ?? "").trim()].join("|");
 }
 
-// Returns yyyymmdd. Accepts a Date, or a string of digits (yymmdd, yyyymmdd, or yy.MM.dd / yyyy.MM.dd).
+// Returns yyyyMMdd for a Date. Any other cell value is returned as text.
 function toDayString(value, timeZone) {
   if (value instanceof Date) return Utilities.formatDate(value, timeZone, "yyyyMMdd");
-  const digits = String(value).replace(/\D/g, "");
-  return digits.length === 6 ? `20${digits}` : digits;
+  return String(value);
+}
+
+/**
+ * Convert the yy.MM.dd text that the page sends into a Date at midnight in the spreadsheet's time zone.
+ * @param {string} text
+ * @param {string} timeZone
+ * @returns {Date}
+ */
+function parseDisplayDate(text, timeZone) {
+  if (!/^\d{2}\.\d{2}\.\d{2}$/.test(text)) throw new Error(`Invalid date format: got ${text}`);
+  return Utilities.parseDate(text, timeZone, "yy.MM.dd");
+}
+
+/**
+ * The yy.MM.dd text of a Date, for the page. google.script.run cannot pass Date objects.
+ * Any other cell value is returned as text.
+ * @param {Date|*} date
+ * @param {string} timeZone
+ * @returns {string}
+ */
+function formatDisplayDate(date, timeZone) {
+  if (!(date instanceof Date)) return String(date);
+  return Utilities.formatDate(date, timeZone, "yy.MM.dd");
 }
 
 /**
@@ -131,16 +179,26 @@ function getLedgerSheet(spreadsheet) {
 }
 
 /**
+ * The cell of a named column on a sheet row.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @param {number} sheetRow
+ * @param {string} column one of LEDGER_COLUMNS
+ * @returns {GoogleAppsScript.Spreadsheet.Range}
+ */
+function ledgerCell(sheet, sheetRow, column) {
+  return sheet.getRange(sheetRow, LEDGER_COLUMNS.indexOf(column) + 1);
+}
+
+/**
  *
  * @param {Transaction} transaction
- * @param {string} timeZone
  * @returns {any[][]}
  */
-function transactionToSheetValues(transaction, timeZone) {
+function transactionToSheetValues(transaction) {
   const { date, amount, detail, from, to, tag, bankMemo } = transaction;
-  if (!/^\d{2}\.\d{2}\.\d{2}$/.test(date)) throw new Error(`Invalid date format: got ${date}`);
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) throw new Error(`Invalid date: got ${date}`);
   if (!from || !to) throw new Error(`from and to needs values.`);
-  return [[Utilities.parseDate(date, timeZone, "yy.MM.dd"), amount, asText(detail), asText(from), asText(to), asText(tag), bankMemo]];
+  return [[date, amount, asText(detail), asText(from), asText(to), asText(tag), bankMemo]];
 }
 
 

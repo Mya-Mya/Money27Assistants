@@ -6,7 +6,8 @@ function doGet() {
 
 // Called from the page through google.script.run.
 function addTransaction(transaction) {
-  return appendLedgerTransactions([transaction]);
+  const timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  return appendLedgerTransactions([{ ...transaction, date: parseDisplayDate(transaction.date, timeZone) }]);
 }
 
 // Called from the page through google.script.run.

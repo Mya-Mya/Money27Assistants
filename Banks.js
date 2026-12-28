@@ -48,13 +48,14 @@ function parseBankRecords(text) {
  * Positive amounts are payments into the bank (External -> Bank).
  * Transaction.amount is always positive.
  * @param {BankRecord} bankRecord
+ * @param {string} timeZone
  * @returns {Transaction}
  */
-function bankRecordToTransaction(bankRecord) {
+function bankRecordToTransaction(bankRecord, timeZone) {
   const { date, amount, memo } = bankRecord;
   const isOutgoing = amount < 0;
   return {
-    date: `${date.slice(2, 4)}.${date.slice(4, 6)}.${date.slice(6, 8)}`,
+    date: Utilities.parseDate(date, timeZone, "yyyyMMdd"),
     amount: Math.abs(amount),
     detail: "",
     from: isOutgoing ? "Bank" : "External",
@@ -70,7 +71,8 @@ function bankRecordToTransaction(bankRecord) {
  * @returns {{added: number, skipped: number}}
  */
 function appendBankHistoryToLedger(text) {
-  const transactions = parseBankRecords(text).map(bankRecordToTransaction);
+  const timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const transactions = parseBankRecords(text).map((bankRecord) => bankRecordToTransaction(bankRecord, timeZone));
   return appendNewLedgerTransactions(transactions);
 }
 
