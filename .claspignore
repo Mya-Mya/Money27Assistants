@@ -1,7 +1,9 @@
 **/**
 !appsscript.json
+!Tests.js
 !Endpoint.js
-!Bank.js
+!Banks.js
 !Knowledge.js
 !Ledger.js
+!Matching.js
 !Page.html

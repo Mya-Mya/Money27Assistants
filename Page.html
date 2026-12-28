@@ -14,7 +14,7 @@
     <article>
       <form id="quick-add" autocomplete="off">
         <label>日付 <input type="date" id="date" required></label>
-        <label>値段と詳細 <input type="text" id="entry"></label>
+        <label>値段・詳細（・日付） <input type="text" id="entry"></label>
         <p><span id="parsed" aria-live="polite"></span></p>
         <button type="button" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
         <button type="button" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
@@ -41,6 +41,13 @@
       </form>
       <p id="bank-status" aria-live="polite"></p>
     </article>
+
+    <article>
+      <p><b>重複の候補</b></p>
+      <p id="merge-status" aria-live="polite"></p>
+      <ul id="merge-list"></ul>
+      <button type="button" id="merge-reload">再確認</button>
+    </article>
   </main>
   <footer>
     <small>Money27Assistants</small>
@@ -52,57 +59,73 @@
   </footer>
 
   <script id="parser">
-    // Find the price at the head or the tail of the text. The tail wins unless only the head has ¥ or 円.
+    /**
+     * The one text form of a date, used both on screen and in the API.
+     * @param {Date} date
+     * @returns {string} yy.MM.dd
+     */
+    function formatDate(date) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(date.getFullYear() % 100)}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}`;
+    }
+
+    /**
+     * @param {string} text
+     * @returns {{date: Date|null, amount: number|null, detail: string}}
+     *   date is null when the text has none, and an Invalid Date when it names a day that does not exist.
+     */
     function parseEntry(text) {
-      const normalized = text
+      // 正規化
+      let normalized = text
         .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
         .replace(/，/g, ",")
         .replace(/￥/g, "¥")
+        .replace(/。/g, "")
         .trim();
-      const number = "(\\d{1,3}(?:,\\d{3})+|\\d+)";
-      const head = normalized.match(new RegExp(`^(¥\\s*)?${number}(?![\\d.,])(\\s*円)?`));
-      const tail = normalized.match(new RegExp(`(¥\\s*)?(?<![\\d.,])${number}(\\s*円)?$`));
+      // 日付の確認（年は今年とする）: 「12月28日」「12/28」「1/2」
+      let date = null;
+      const dateMatch =
+        normalized.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/) ??
+        normalized.match(/(?<![\d/.,])(\d{1,2})\/(\d{1,2})(?![\d/])/);
+      if (dateMatch) {
+        const [month, day] = [Number(dateMatch[1]), Number(dateMatch[2])];
+        date = new Date(new Date().getFullYear(), month - 1, day);
+        normalized = normalized.replace(dateMatch[0], "");
+      }
+
+      // 値段と詳細
+      const amountNumber = "(\\d{1,3}(?:,\\d{3})+|\\d+)";
+      const head = normalized.match(new RegExp(`^(¥\\s*)?${amountNumber}(?![\\d.,])(\\s*円)?`));
+      const tail = normalized.match(new RegExp(`(¥\\s*)?(?<![\\d.,])${amountNumber}(\\s*円)?$`));
       const marked = (match) => Boolean(match && (match[1] || match[3]));
       const match = tail && !(marked(head) && !marked(tail)) ? tail : head;
-      if (!match) return { amount: null, detail: normalized };
+      if (!match) return { date, amount: null, detail: normalized.trim() };
 
       const rest = match === head
         ? normalized.slice(match[0].length)
         : normalized.slice(0, match.index);
       const amount = Number(match[2].replace(/,/g, ""));
-      return { amount: amount > 0 ? amount : null, detail: rest.trim() };
+      return { date, amount: amount > 0 ? amount : null, detail: rest.trim() };
     }
   </script>
 
   <script id="gateway">
     // Talks to the GAS runtime.
     class GasGateway {
-      addTransaction(transaction) {
+      #run(name, ...args) {
         return new Promise((resolve, reject) => {
           google.script.run
             .withSuccessHandler(resolve)
-            .withFailureHandler(reject)
-            .addTransaction(transaction);
+            .withFailureHandler(reject)[name](...args);
         });
       }
 
-      addBankHistory(text) {
-        return new Promise((resolve, reject) => {
-          google.script.run
-            .withSuccessHandler(resolve)
-            .withFailureHandler(reject)
-            .addBankHistory(text);
-        });
-      }
-
-      getKnowledge() {
-        return new Promise((resolve, reject) => {
-          google.script.run
-            .withSuccessHandler(resolve)
-            .withFailureHandler(reject)
-            .getKnowledge();
-        });
-      }
+      addTransaction(transaction) { return this.#run("addTransaction", transaction); }
+      addBankHistory(text) { return this.#run("addBankHistory", text); }
+      getKnowledge() { return this.#run("getKnowledge"); }
+      getMergeCandidates() { return this.#run("getMergeCandidates"); }
+      mergeTransactions(candidate) { return this.#run("mergeTransactions", candidate); }
+      dismissMergeCandidate(candidate) { return this.#run("dismissMergeCandidate", candidate); }
     }
 
     // Imitates GasGateway for local development. Nothing is written anywhere.
@@ -115,6 +138,27 @@
       addBankHistory(text) {
         console.log("addBankHistory", text);
         return new Promise((resolve) => setTimeout(() => resolve({ added: 3, skipped: 0 }), 1500));
+      }
+
+      #candidates = [{
+        manual: { date: "26.12.14", amount: 1913, detail: "おにぎり", from: "Bank", to: "External", tag: "", bankMemo: "" },
+        bank: { date: "26.12.14", amount: 1913, detail: "", from: "Bank", to: "External", tag: "", bankMemo: "VISAデビット B0673734" },
+      }];
+
+      getMergeCandidates() {
+        return new Promise((resolve) => setTimeout(() => resolve([...this.#candidates]), 1500));
+      }
+
+      mergeTransactions(candidate) {
+        console.log("mergeTransactions", candidate);
+        this.#candidates = this.#candidates.filter((c) => c !== candidate);
+        return new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+
+      dismissMergeCandidate(candidate) {
+        console.log("dismissMergeCandidate", candidate);
+        this.#candidates = this.#candidates.filter((c) => c !== candidate);
+        return new Promise((resolve) => setTimeout(resolve, 1500));
       }
 
       getKnowledge() {
@@ -145,10 +189,18 @@
     const form = $("quick-add");
     const fixedButtons = form.querySelectorAll("button[data-from]");
 
-    function today() {
-      const now = new Date();
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    // The date input holds its day as UTC midnight, while the rest of the page uses local Date objects.
+    /** @returns {Date|null} */
+    function readDateInput() {
+      const utc = $("date").valueAsDate;
+      return utc && new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+    }
+
+    /** @param {Date} date An Invalid Date clears the input. */
+    function writeDateInput(date) {
+      $("date").valueAsDate = Number.isNaN(date.getTime())
+        ? null
+        : new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
     }
 
     // Items offered by the knowledge section. Empty until loaded.
@@ -197,11 +249,16 @@
 
     function refresh() {
       filterKnowledge();
-      const { amount, detail } = parseEntry($("entry").value);
-      $("parsed").innerHTML = $("entry").value.trim()
-        ? `値段: <b>${amount === null ? "？" : `${amount.toLocaleString()} 円`}</b><br>詳細: <b>${detail || "？"}</b>`
-        : "";
-      const ready = amount !== null && $("date").value !== "";
+      const { date, amount, detail } = parseEntry($("entry").value);
+      // 入力に日付があれば、日付欄を上書きする
+      if (date) writeDateInput(date);
+      const inputDate = readDateInput();
+      const value = (text) => `<b style="color: var(--pico-primary)">${text}</b>`;
+      $("parsed").innerHTML =
+        `日付: ${value(inputDate ? formatDate(inputDate) : "？")}<br>` +
+        `値段: ${value(amount === null ? "？" : `${amount.toLocaleString()} 円`)}<br>` +
+        `詳細: ${value(detail || "？")}`;
+      const ready = amount !== null && inputDate !== null;
       fixedButtons.forEach((button) => (button.disabled = !ready));
       const from = $("from").value.trim();
       const to = $("to").value.trim();
@@ -211,7 +268,8 @@
     // Saving is slow on GAS, so clear the input at once and report the result in the log.
     async function register(from, to) {
       const text = $("entry").value;
-      const transaction = { date: $("date").value, ...parseEntry(text), from, to };
+      // The date input is the source of truth. It is written last so that parseEntry's date (null when absent) cannot override it.
+      const transaction = { ...parseEntry(text), date: formatDate(readDateInput()), from, to };
       const summary = `${transaction.date} @${transaction.amount.toLocaleString()} ${transaction.detail} (${from} -> ${to})`;
       const item = document.createElement("li");
       item.textContent = `🔥登録中 ${summary}`;
@@ -237,6 +295,72 @@
     form.addEventListener("submit", (event) => event.preventDefault());
     form.addEventListener("input", refresh);
 
+    // Pairs of a hand-recorded row and a bank row that look like the same payment.
+    function describeRow({ date, amount, detail, from, to, tag, bankMemo }) {
+      return [date, `@${amount.toLocaleString()}`, detail, `(${from} -> ${to})`, tag, bankMemo].filter(Boolean).join(" ");
+    }
+
+    function mergeItem(candidate) {
+      const item = document.createElement("li");
+      const line = (label, row) => {
+        const div = document.createElement("div");
+        div.textContent = `${label}: ${describeRow(row)}`;
+        return div;
+      };
+      const button = (label, action) => {
+        const element = document.createElement("button");
+        element.type = "button";
+        element.textContent = label;
+        element.style.width = "auto";
+        element.style.marginRight = "0.5rem";
+        element.addEventListener("click", () => resolveCandidate(action, candidate));
+        return element;
+      };
+      item.append(
+        line("手動", candidate.manual),
+        line("銀行", candidate.bank),
+        button("統合する", "mergeTransactions"),
+        button("別々の記録", "dismissMergeCandidate"),
+      );
+      return item;
+    }
+
+    // Each load or action replaces the whole list, so the buttons are locked while one is running.
+    function lockMerge(locked) {
+      $("merge-reload").disabled = locked;
+      $("merge-list").querySelectorAll("button").forEach((button) => (button.disabled = locked));
+    }
+
+    async function loadMergeCandidates() {
+      lockMerge(true);
+      $("merge-status").textContent = "重複を確認中…";
+      try {
+        const candidates = await gateway.getMergeCandidates();
+        $("merge-list").replaceChildren(...candidates.map(mergeItem));
+        $("merge-status").textContent = candidates.length
+          ? "統合すると、日付は銀行側になり、詳細は手動側が残ります。"
+          : "重複の候補はありません。";
+        lockMerge(false);
+      } catch (error) {
+        $("merge-status").textContent = `❌重複の確認に失敗: ${error.message}`;
+        $("merge-reload").disabled = false;
+      }
+    }
+
+    async function resolveCandidate(action, candidate) {
+      lockMerge(true);
+      $("merge-status").textContent = "🔥処理中…";
+      try {
+        await gateway[action](candidate);
+        await loadMergeCandidates();
+      } catch (error) {
+        $("merge-status").textContent = `❌失敗: ${error.message}`;
+        lockMerge(false);
+      }
+    }
+
+    $("merge-reload").addEventListener("click", loadMergeCandidates);
+
     // Bank history import. The text is kept on failure so that it can be retried.
     const bankText = $("bank-text");
     const bankSubmit = $("bank-submit");
@@ -248,6 +372,7 @@
         const { added, skipped } = await gateway.addBankHistory(bankText.value);
         $("bank-status").textContent = `✅完了 ${added}件追加、${skipped}件は登録済みのため省略`;
         bankText.value = "";
+        loadMergeCandidates();
       } catch (error) {
         $("bank-status").textContent = `❌失敗: ${error.message}`;
       } finally {
@@ -256,7 +381,7 @@
     });
 
     // Startup
-    $("date").value = today();
+    writeDateInput(new Date());
     refresh();
     $("entry").focus();
     loadKnowledge();

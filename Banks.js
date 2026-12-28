@@ -1,119 +1,77 @@
-const BANK_SHEET_NAME = "BankTable";
-const BANK_COLUMNS = ["Date", "Amount", "Balance", "Detail"];
+/**
+ * @typedef {object} BankRecord
+ * @property {string} date
+ * @property {number} amount
+ * @property {number} balance
+ * @property {string} memo
+ */
+
+
 
 /**
- * Add bank transaction history pasted as TSV or CSV to BankTable, newest first.
- * Rows that are already in the sheet are skipped.
- * @param {string} text
- * @return {{added: number, skipped: number}}
+ * Parse one row copied from the bank's web page.
+ * Columns: date (yyyymmdd), amount, balance after the transaction, memo (the rest of the row).
+ * @param {string} rawRow
+ * @returns {BankRecord}
  */
-function appendBankHistory(text) {
-  const incoming = parseBankHistory(text);
-
-  const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
-  try {
-    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    const timeZone = spreadsheet.getSpreadsheetTimeZone();
-    const sheet = getBankSheet(spreadsheet);
-
-    const lastRow = sheet.getLastRow();
-    const existing = lastRow > 1
-      ? sheet.getRange(2, 1, lastRow - 1, BANK_COLUMNS.length).getValues().map((row) => ({
-        date: toDayString(row[0], timeZone),
-        amount: Number(row[1]),
-        balance: Number(row[2]),
-        detail: String(row[3]),
-      }))
-      : [];
-
-    const keys = new Set(existing.map(bankKey));
-    const fresh = [];
-    incoming.forEach((transaction) => {
-      const key = bankKey(transaction);
-      if (keys.has(key)) return;
-      keys.add(key);
-      fresh.push(transaction);
-    });
-
-    // The pasted history is oldest first, so reverse it to put the newest on top.
-    // Array.prototype.sort is stable, so same-day rows keep this order.
-    const rows = [...fresh.reverse(), ...existing].sort((a, b) => b.date.localeCompare(a.date));
-
-    if (lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, BANK_COLUMNS.length).clearContent();
-    }
-    if (rows.length) {
-      const values = rows.map((row) => [
-        Utilities.parseDate(row.date, timeZone, "yyyyMMdd"),
-        row.amount,
-        row.balance,
-        asText(row.detail),
-      ]);
-      const body = sheet.getRange(2, 1, values.length, BANK_COLUMNS.length);
-      body.setValues(values);
-      sheet.getRange(2, 1, values.length, 1).setNumberFormat("yy.mm.dd");
-      sheet.getRange(2, 2, values.length, 2).setNumberFormat("#,##0");
-    }
-    SpreadsheetApp.flush();
-    return { added: fresh.length, skipped: incoming.length - fresh.length };
-  } finally {
-    lock.releaseLock();
+function parseBankRecord(rawRow) {
+  const line = String(rawRow).trim();
+  const delimiter = line.includes("\t") ? "\t" : ",";
+  const cells = line.split(delimiter).map((cell) => cell.trim());
+  if (!/^\d{8}$/.test(cells[0])) {
+    throw new Error(`取引行として読めません: ${line}`);
   }
+  const amount = toInteger(cells[1]);
+  const balance = toInteger(cells[2]);
+  if (amount === null || balance === null) {
+    throw new Error(`入出金または残高が不正です: ${line}`);
+  }
+  const memo = cells.slice(3).join(delimiter).trim();
+  return { date: cells[0], amount, balance, memo };
 }
 
 /**
- * Parse the history copied from the bank's web page.
- * The first line may be a header. Columns: date (yyyymmdd), amount, balance after the transaction, detail.
+ * Parse the history copied from the bank's web page, one record per line.
  * @param {string} text
- * @return {{date: string, amount: number, balance: number, detail: string}[]}
+ * @return {BankRecord[]}
  */
-function parseBankHistory(text) {
+function parseBankRecords(text) {
   const lines = String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const transactions = [];
-  lines.forEach((line, index) => {
-    const delimiter = line.includes("\t") ? "\t" : ",";
-    const cells = line.split(delimiter).map((cell) => cell.trim());
-    if (!/^\d{8}$/.test(cells[0])) {
-      if (index === 0) return; // Header line.
-      throw new Error(`取引行として読めません（${index + 1}行目）: ${line}`);
-    }
-    const amount = toInteger(cells[1]);
-    const balance = toInteger(cells[2]);
-    const detail = cells.slice(3).join(delimiter).trim();
-    if (amount === null || balance === null) {
-      throw new Error(`入出金または残高が不正です（${index + 1}行目）: ${line}`);
-    }
-    transactions.push({ date: cells[0], amount, balance, detail });
-  });
-  if (!transactions.length) throw new Error("取引履歴が見つかりません。");
-  return transactions;
+  const bankRecords = lines.map((line) => parseBankRecord(line));
+  if (!bankRecords.length) throw new Error("Bank records not found.");
+  return bankRecords;
 }
 
-function getBankSheet(spreadsheet) {
-  let sheet = spreadsheet.getSheetByName(BANK_SHEET_NAME);
-  if (!sheet) {
-    sheet = spreadsheet.insertSheet(BANK_SHEET_NAME);
-  }
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, BANK_COLUMNS.length).setValues([BANK_COLUMNS]).setFontWeight("bold");
-    sheet.setFrozenRows(1);
-  }
-  const header = sheet.getRange(1, 1, 1, BANK_COLUMNS.length).getValues()[0];
-  if (header.join() !== BANK_COLUMNS.join()) {
-    throw new Error(`${BANK_SHEET_NAME} の見出し行が想定と異なります: ${header.join(", ")}`);
-  }
-  return sheet;
+
+/**
+ * Negative amounts are payments out of the bank (Bank -> External).
+ * Positive amounts are payments into the bank (External -> Bank).
+ * Transaction.amount is always positive.
+ * @param {BankRecord} bankRecord
+ * @returns {Transaction}
+ */
+function bankRecordToTransaction(bankRecord) {
+  const { date, amount, memo } = bankRecord;
+  const isOutgoing = amount < 0;
+  return {
+    date: `${date.slice(2, 4)}.${date.slice(4, 6)}.${date.slice(6, 8)}`,
+    amount: Math.abs(amount),
+    detail: "",
+    from: isOutgoing ? "Bank" : "External",
+    to: isOutgoing ? "External" : "Bank",
+    tag: "",
+    bankMemo: memo,
+  };
 }
 
-function bankKey({ date, amount, balance, detail }) {
-  return [date, amount, balance, detail].join("|");
-}
-
-// Dates in the sheet come back as Date objects; the bank history uses yyyymmdd strings.
-function toDayString(value, timeZone) {
-  if (value instanceof Date) return Utilities.formatDate(value, timeZone, "yyyyMMdd");
-  return String(value).replace(/\D/g, "");
+/**
+ * Add pasted bank history to LedgerTable, skipping rows already recorded there.
+ * @param {string} text
+ * @returns {{added: number, skipped: number}}
+ */
+function appendBankHistoryToLedger(text) {
+  const transactions = parseBankRecords(text).map(bankRecordToTransaction);
+  return appendNewLedgerTransactions(transactions);
 }
 
 function toInteger(text) {
