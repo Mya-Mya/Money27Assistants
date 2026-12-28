@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="utf-8">
+  <base target="_top">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.classless.min.css">
+  <title>Money27Assistants</title>
+</head>
+
+<body>
+  <main>
+    <article>
+      <form id="quick-add" autocomplete="off">
+        <label>日付 <input type="date" id="date" required></label>
+        <label>値段と詳細 <input type="text" id="entry"></label>
+        <p><span id="parsed" aria-live="polite"></span></p>
+        <button type="button" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
+        <button type="button" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
+        <fieldset style="display: grid; grid-template-columns: 1fr 1fr 5rem; gap: 1rem;">
+          <label>From <input type="text" id="from"></label>
+          <label>To <input type="text" id="to"></label>
+          <button type="submit" id="custom" disabled>登録</button>
+        </fieldset>
+      </form>
+      <ul id="log" aria-live="polite"></ul>
+    </article>
+
+    <article>
+      <p id="knowledge-status" aria-live="polite">知識を読み込み中…</p>
+      <div id="knowledge" style="display: flex; flex-wrap: wrap; gap: 0.5rem;"></div>
+    </article>
+
+    <article>
+      <form id="bank-import" autocomplete="off">
+        <label>銀行の取引履歴（CSVかTSV）を貼り付け
+          <textarea id="bank-text" rows="6"></textarea>
+        </label>
+        <button type="button" id="bank-submit" disabled>BankTableに追加</button>
+      </form>
+      <p id="bank-status" aria-live="polite"></p>
+    </article>
+  </main>
+  <footer>
+    <small>Money27Assistants</small>
+    <small>
+      <a href="https://docs.google.com/spreadsheets/d/1-n9e0jFkzMb4oTXqhH8LNsiokZgOYEoEyFU1ghO49Go/edit?usp=drive_link">
+        Open Spreadsheet
+      </a>
+    </small>
+  </footer>
+
+  <script id="parser">
+    // Find the price at the head or the tail of the text. The tail wins unless only the head has ¥ or 円.
+    function parseEntry(text) {
+      const normalized = text
+        .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+        .replace(/，/g, ",")
+        .replace(/￥/g, "¥")
+        .trim();
+      const number = "(\\d{1,3}(?:,\\d{3})+|\\d+)";
+      const head = normalized.match(new RegExp(`^(¥\\s*)?${number}(?![\\d.,])(\\s*円)?`));
+      const tail = normalized.match(new RegExp(`(¥\\s*)?(?<![\\d.,])${number}(\\s*円)?$`));
+      const marked = (match) => Boolean(match && (match[1] || match[3]));
+      const match = tail && !(marked(head) && !marked(tail)) ? tail : head;
+      if (!match) return { amount: null, detail: normalized };
+
+      const rest = match === head
+        ? normalized.slice(match[0].length)
+        : normalized.slice(0, match.index);
+      const amount = Number(match[2].replace(/,/g, ""));
+      return { amount: amount > 0 ? amount : null, detail: rest.trim() };
+    }
+  </script>
+
+  <script id="gateway">
+    // Talks to the GAS runtime.
+    class GasGateway {
+      addTransaction(transaction) {
+        return new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .addTransaction(transaction);
+        });
+      }
+
+      addBankHistory(text) {
+        return new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .addBankHistory(text);
+        });
+      }
+
+      getKnowledge() {
+        return new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getKnowledge();
+        });
+      }
+    }
+
+    // Imitates GasGateway for local development. Nothing is written anywhere.
+    class FakeGateway {
+      addTransaction(transaction) {
+        console.log("addTransaction", transaction);
+        return new Promise((resolve) => setTimeout(() => resolve(transaction), 1500));
+      }
+
+      addBankHistory(text) {
+        console.log("addBankHistory", text);
+        return new Promise((resolve) => setTimeout(() => resolve({ added: 3, skipped: 0 }), 1500));
+      }
+
+      getKnowledge() {
+        const knowledge = {
+          transportationFees: [
+            { onewayFee: 200, stationA: "A", stationB: "B" },
+            { onewayFee: 300, stationA: "C", stationB: "D" },
+          ],
+        };
+        return new Promise((resolve) => setTimeout(() => resolve(knowledge), 1500));
+      }
+    }
+
+    function createGateway() {
+      const onGas = typeof google !== "undefined" && google.script && google.script.run;
+      if (onGas) {
+        return new GasGateway();
+      } else {
+        console.log("Fake gateway launching");
+        return new FakeGateway();
+      }
+    }
+  </script>
+
+  <script id="app">
+    const gateway = createGateway();
+    const $ = (id) => document.getElementById(id);
+    const form = $("quick-add");
+    const fixedButtons = form.querySelectorAll("button[data-from]");
+
+    function today() {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+
+    // Items offered by the knowledge section. Empty until loaded.
+    let knowledgeItems = [];
+
+    // One fee yields three items: both directions and the round trip.
+    function transportationItems({ onewayFee, stationA, stationB }) {
+      return [
+        { detail: `${stationA}→${stationB}`, fee: onewayFee },
+        { detail: `${stationB}→${stationA}`, fee: onewayFee },
+        { detail: `${stationA}↔${stationB}`, fee: onewayFee * 2 },
+      ];
+    }
+
+    // Show only the items whose detail contains every word of the typed detail.
+    function filterKnowledge() {
+      const words = parseEntry($("entry").value).detail.toLowerCase().split(/\s+/);
+      knowledgeItems.forEach(({ detail, button }) => {
+        button.hidden = !words.every((word) => detail.toLowerCase().includes(word));
+      });
+    }
+
+    async function loadKnowledge() {
+      try {
+        const { transportationFees } = await gateway.getKnowledge();
+        knowledgeItems = transportationFees.flatMap(transportationItems).map(({ detail, fee }) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = `${detail} @${fee.toLocaleString()}`;
+          button.style.width = "auto";
+          button.addEventListener("click", () => {
+            $("entry").value = `${detail} ${fee}`;
+            refresh();
+            $("entry").focus();
+            $("entry").scrollIntoView({ block: "center" });
+          });
+          $("knowledge").append(button);
+          return { detail, button };
+        });
+        $("knowledge-status").textContent = knowledgeItems.length ? "" : "知識はありません。";
+        filterKnowledge();
+      } catch (error) {
+        $("knowledge-status").textContent = `知識の読み込みに失敗: ${error.message}`;
+      }
+    }
+
+    function refresh() {
+      filterKnowledge();
+      const { amount, detail } = parseEntry($("entry").value);
+      $("parsed").innerHTML = $("entry").value.trim()
+        ? `値段: <b>${amount === null ? "？" : `${amount.toLocaleString()} 円`}</b><br>詳細: <b>${detail || "？"}</b>`
+        : "";
+      const ready = amount !== null && $("date").value !== "";
+      fixedButtons.forEach((button) => (button.disabled = !ready));
+      const from = $("from").value.trim();
+      const to = $("to").value.trim();
+      $("custom").disabled = !(ready && from && to && from !== to);
+    }
+
+    // Saving is slow on GAS, so clear the input at once and report the result in the log.
+    async function register(from, to) {
+      const text = $("entry").value;
+      const transaction = { date: $("date").value, ...parseEntry(text), from, to };
+      const summary = `${transaction.date} @${transaction.amount.toLocaleString()} ${transaction.detail} (${from} -> ${to})`;
+      const item = document.createElement("li");
+      item.textContent = `🔥登録中 ${summary}`;
+      $("log").prepend(item);
+      $("entry").value = "";
+      $("entry").focus();
+      refresh();
+
+      try {
+        await gateway.addTransaction(transaction);
+        item.textContent = `✅完了 ${summary}`;
+      } catch (error) {
+        item.textContent = `❌失敗 ${summary}: ${error.message}`;
+        if ($("entry").value === "") $("entry").value = text;
+        refresh();
+      }
+    }
+
+    fixedButtons.forEach((button) =>
+      button.addEventListener("click", () => register(button.dataset.from, button.dataset.to)));
+    $("custom").addEventListener("click", () => register($("from").value.trim(), $("to").value.trim()));
+    // Enter key must not reload the page.
+    form.addEventListener("submit", (event) => event.preventDefault());
+    form.addEventListener("input", refresh);
+
+    // Bank history import. The text is kept on failure so that it can be retried.
+    const bankText = $("bank-text");
+    const bankSubmit = $("bank-submit");
+    bankText.addEventListener("input", () => (bankSubmit.disabled = !bankText.value.trim()));
+    bankSubmit.addEventListener("click", async () => {
+      bankSubmit.disabled = true;
+      $("bank-status").textContent = "🔥追加中…";
+      try {
+        const { added, skipped } = await gateway.addBankHistory(bankText.value);
+        $("bank-status").textContent = `✅完了 ${added}件追加、${skipped}件は登録済みのため省略`;
+        bankText.value = "";
+      } catch (error) {
+        $("bank-status").textContent = `❌失敗: ${error.message}`;
+      } finally {
+        bankSubmit.disabled = !bankText.value.trim();
+      }
+    });
+
+    // Startup
+    $("date").value = today();
+    refresh();
+    $("entry").focus();
+    loadKnowledge();
+  </script>
+</body>
+
+</html>
