@@ -14,7 +14,7 @@
     <article>
       <form id="quick-add" autocomplete="off">
         <label>日付 <input type="date" id="date" required></label>
-        <label>値段と詳細 <input type="text" id="entry"></label>
+        <label>値段・詳細（・日付） <input type="text" id="entry"></label>
         <p><span id="parsed" aria-live="polite"></span></p>
         <button type="button" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
         <button type="button" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
@@ -52,25 +52,51 @@
   </footer>
 
   <script id="parser">
-    // Find the price at the head or the tail of the text. The tail wins unless only the head has ¥ or 円.
+    /**
+     * The one text form of a date, used both on screen and in the API.
+     * @param {Date} date
+     * @returns {string} yy.MM.dd
+     */
+    function formatDate(date) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(date.getFullYear() % 100)}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}`;
+    }
+
+    /**
+     * @param {string} text
+     * @returns {{date: Date|null, amount: number|null, detail: string}}
+     *   date is null when the text has none, and an Invalid Date when it names a day that does not exist.
+     */
     function parseEntry(text) {
-      const normalized = text
+      // 正規化
+      let normalized = text
         .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
         .replace(/，/g, ",")
         .replace(/￥/g, "¥")
+        .replace(/。/g, "")
         .trim();
-      const number = "(\\d{1,3}(?:,\\d{3})+|\\d+)";
-      const head = normalized.match(new RegExp(`^(¥\\s*)?${number}(?![\\d.,])(\\s*円)?`));
-      const tail = normalized.match(new RegExp(`(¥\\s*)?(?<![\\d.,])${number}(\\s*円)?$`));
+      // 日付の確認（年は今年とする）
+      let date = null;
+      const dateMatch = normalized.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+      if (dateMatch) {
+        const [month, day] = [Number(dateMatch[1]), Number(dateMatch[2])];
+        date = new Date(new Date().getFullYear(), month - 1, day);
+        normalized = normalized.replace(dateMatch[0], "");
+      }
+
+      // 金額と詳細
+      const amountNumber = "(\\d{1,3}(?:,\\d{3})+|\\d+)";
+      const head = normalized.match(new RegExp(`^(¥\\s*)?${amountNumber}(?![\\d.,])(\\s*円)?`));
+      const tail = normalized.match(new RegExp(`(¥\\s*)?(?<![\\d.,])${amountNumber}(\\s*円)?$`));
       const marked = (match) => Boolean(match && (match[1] || match[3]));
       const match = tail && !(marked(head) && !marked(tail)) ? tail : head;
-      if (!match) return { amount: null, detail: normalized };
+      if (!match) return { date, amount: null, detail: normalized.trim() };
 
       const rest = match === head
         ? normalized.slice(match[0].length)
         : normalized.slice(0, match.index);
       const amount = Number(match[2].replace(/,/g, ""));
-      return { amount: amount > 0 ? amount : null, detail: rest.trim() };
+      return { date, amount: amount > 0 ? amount : null, detail: rest.trim() };
     }
   </script>
 
@@ -145,19 +171,18 @@
     const form = $("quick-add");
     const fixedButtons = form.querySelectorAll("button[data-from]");
 
-    function today() {
-      const now = new Date();
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    // The date input holds its day as UTC midnight, while the rest of the page uses local Date objects.
+    /** @returns {Date|null} */
+    function readDateInput() {
+      const utc = $("date").valueAsDate;
+      return utc && new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
     }
 
-    /**
-     * @param {Date} date
-     * @return {string}
-     */
-    function convertDate(date){
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${pad(date.getFullYear() % 100)}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}`;
+    /** @param {Date} date An Invalid Date clears the input. */
+    function writeDateInput(date) {
+      $("date").valueAsDate = Number.isNaN(date.getTime())
+        ? null
+        : new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
     }
 
     // Items offered by the knowledge section. Empty until loaded.
@@ -206,11 +231,16 @@
 
     function refresh() {
       filterKnowledge();
-      const { amount, detail } = parseEntry($("entry").value);
-      $("parsed").innerHTML = $("entry").value.trim()
-        ? `値段: <b>${amount === null ? "？" : `${amount.toLocaleString()} 円`}</b><br>詳細: <b>${detail || "？"}</b>`
-        : "";
-      const ready = amount !== null && $("date").value !== "";
+      const { date, amount, detail } = parseEntry($("entry").value);
+      // 入力に日付があれば、日付欄を上書きする
+      if (date) writeDateInput(date);
+      const inputDate = readDateInput();
+      const value = (text) => `<b style="color: var(--pico-primary)">${text}</b>`;
+      $("parsed").innerHTML =
+        `日付: ${value(inputDate ? formatDate(inputDate) : "？")}<br>` +
+        `値段: ${value(amount === null ? "？" : `${amount.toLocaleString()} 円`)}<br>` +
+        `詳細: ${value(detail || "？")}`;
+      const ready = amount !== null && inputDate !== null;
       fixedButtons.forEach((button) => (button.disabled = !ready));
       const from = $("from").value.trim();
       const to = $("to").value.trim();
@@ -220,8 +250,8 @@
     // Saving is slow on GAS, so clear the input at once and report the result in the log.
     async function register(from, to) {
       const text = $("entry").value;
-      const [year, month, day] = $("date").value.split("-").map(Number);
-      const transaction = { date: convertDate(new Date(year, month - 1, day)), ...parseEntry(text), from, to };
+      // The date input is the source of truth. It is written last so that parseEntry's date (null when absent) cannot override it.
+      const transaction = { ...parseEntry(text), date: formatDate(readDateInput()), from, to };
       const summary = `${transaction.date} @${transaction.amount.toLocaleString()} ${transaction.detail} (${from} -> ${to})`;
       const item = document.createElement("li");
       item.textContent = `🔥登録中 ${summary}`;
@@ -266,7 +296,7 @@
     });
 
     // Startup
-    $("date").value = today();
+    writeDateInput(new Date());
     refresh();
     $("entry").focus();
     loadKnowledge();
