@@ -1,0 +1,4 @@
+[hidden] { display: none !important; }
+article { padding: var(--pico-block-spacing-vertical) var(--pico-block-spacing-horizontal); }
+#log-article { border: 2px solid var(--pico-muted-border-color); }
+#log-article[data-busy] { border-color: orange; }

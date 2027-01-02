@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="utf-8">
+  <base target="_top">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <title>Money27Assistants</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <main class="container">
+    <article id="log-article" hidden>
+      <ul id="log" aria-live="polite"></ul>
+    </article>
+
+    <article>
+      <form id="quick-add" autocomplete="off">
+        <label>日付 <input type="date" id="date" required></label>
+        <label>値段・詳細（・日付） <input type="text" id="entry"></label>
+        <p><span id="parsed" aria-live="polite"></span></p>
+        <button type="button" class="secondary" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
+        <button type="button" class="secondary" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
+        <fieldset style="display: grid; grid-template-columns: 1fr 1fr 5rem; gap: 1rem;">
+          <label>From <input type="text" id="from"></label>
+          <label>To <input type="text" id="to"></label>
+          <button type="submit" id="custom" class="secondary" disabled>登録</button>
+        </fieldset>
+      </form>
+    </article>
+
+    <article>
+      <p id="knowledge-status" aria-live="polite">知識を読み込み中…</p>
+      <div id="knowledge" style="display: flex; flex-wrap: wrap; gap: 0.5rem;"></div>
+    </article>
+
+    <article>
+      <form id="bank-import" autocomplete="off">
+        <label>銀行の取引履歴（CSVかTSV）を貼り付け
+          <textarea id="bank-text" rows="6"></textarea>
+        </label>
+        <button type="button" id="bank-submit" class="secondary outline" disabled>BankTableに追加</button>
+      </form>
+      <p id="bank-status" aria-live="polite"></p>
+    </article>
+  </main>
+  <footer class="container">
+    <small>Money27Assistants</small>
+    <small>
+      <a href="https://docs.google.com/spreadsheets/d/1-n9e0jFkzMb4oTXqhH8LNsiokZgOYEoEyFU1ghO49Go/edit?usp=drive_link" target="_blank">
+        Open Spreadsheet
+      </a>
+    </small>
+  </footer>
+
+  <script id="parser" src="parser.js"></script>
+  <script id="gateway" src="gateway.js"></script>
+  <script id="app" src="app.js"></script>
+</body>
+
+</html>
