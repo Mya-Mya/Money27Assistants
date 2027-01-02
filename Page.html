@@ -5,26 +5,35 @@
   <meta charset="utf-8">
   <base target="_top">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.classless.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
   <title>Money27Assistants</title>
+  <style>
+    [hidden] { display: none !important; }
+    article { padding: var(--pico-block-spacing-vertical) var(--pico-block-spacing-horizontal); }
+    #log-article { border: 2px solid var(--pico-muted-border-color); }
+    #log-article[data-busy] { border-color: orange; }
+  </style>
 </head>
 
 <body>
-  <main>
+  <main class="container">
+    <article id="log-article" hidden>
+      <ul id="log" aria-live="polite"></ul>
+    </article>
+
     <article>
       <form id="quick-add" autocomplete="off">
         <label>日付 <input type="date" id="date" required></label>
         <label>値段・詳細（・日付） <input type="text" id="entry"></label>
         <p><span id="parsed" aria-live="polite"></span></p>
-        <button type="button" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
-        <button type="button" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
+        <button type="button" class="secondary" data-from="Cash" data-to="External" disabled><b>Cash</b>→Externalとして登録</button>
+        <button type="button" class="secondary" data-from="Bank" data-to="External" disabled><b>Bank</b>→Externalとして登録</button>
         <fieldset style="display: grid; grid-template-columns: 1fr 1fr 5rem; gap: 1rem;">
           <label>From <input type="text" id="from"></label>
           <label>To <input type="text" id="to"></label>
-          <button type="submit" id="custom" disabled>登録</button>
+          <button type="submit" id="custom" class="secondary" disabled>登録</button>
         </fieldset>
       </form>
-      <ul id="log" aria-live="polite"></ul>
     </article>
 
     <article>
@@ -37,7 +46,7 @@
         <label>銀行の取引履歴（CSVかTSV）を貼り付け
           <textarea id="bank-text" rows="6"></textarea>
         </label>
-        <button type="button" id="bank-submit" disabled>BankTableに追加</button>
+        <button type="button" id="bank-submit" class="secondary outline" disabled>BankTableに追加</button>
       </form>
       <p id="bank-status" aria-live="polite"></p>
     </article>
@@ -198,6 +207,7 @@
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = `${detail} @${fee.toLocaleString()}`;
+          button.className = "secondary outline";
           button.style.width = "auto";
           button.addEventListener("click", () => {
             $("entry").value = `${detail} ${fee}`;
@@ -221,11 +231,11 @@
       // 入力に日付があれば、日付欄を上書きする
       if (date) writeDateInput(date);
       const inputDate = readDateInput();
-      const value = (text) => `<b style="color: var(--pico-primary)">${text}</b>`;
-      $("parsed").innerHTML =
-        `日付: ${value(inputDate ? formatDate(inputDate) : "？")}<br>` +
-        `値段: ${value(amount === null ? "？" : `${amount.toLocaleString()} 円`)}<br>` +
-        `詳細: ${value(detail || "？")}`;
+      $("parsed").replaceChildren(summaryFragment([
+        ["日付", inputDate ? formatDate(inputDate) : "？"],
+        ["値段", amount === null ? "？" : `${amount.toLocaleString()} 円`],
+        ["詳細", detail || "？"],
+      ]));
       const ready = amount !== null && inputDate !== null;
       fixedButtons.forEach((button) => (button.disabled = !ready));
       const from = $("from").value.trim();
@@ -233,26 +243,71 @@
       $("custom").disabled = !(ready && from && to && from !== to);
     }
 
+    // Shared by the quick-add preview and the log, so both look the same.
+    /** @param {Array<[string, string]>} rows label and value pairs */
+    function summaryFragment(rows) {
+      const fragment = document.createDocumentFragment();
+      rows.forEach(([label, value], i) => {
+        if (i > 0) fragment.append(document.createElement("br"));
+        fragment.append(`${label}: `);
+        const bold = document.createElement("b");
+        bold.style.color = "var(--pico-primary)";
+        bold.textContent = value;
+        fragment.append(bold);
+      });
+      return fragment;
+    }
+
+    // Number of saves in progress. The log article is outlined in orange while it is above zero.
+    let pending = 0;
+
+    /**
+     * @param {HTMLLIElement} item
+     * @param {string} status
+     * @param {{date: string, amount: number, detail: string, from: string, to: string}} transaction
+     * @param {Error|null} error
+     */
+    function renderLogItem(item, status, transaction, error = null) {
+      const rows = [
+        ["状態", status],
+        ["日付", transaction.date],
+        ["値段", `${transaction.amount.toLocaleString()} 円`],
+        ["詳細", transaction.detail || "？"],
+        ["経路", `${transaction.from} → ${transaction.to}`],
+      ];
+      if (error) rows.push(["理由", error.message]);
+      item.replaceChildren(summaryFragment(rows));
+    }
+
+    function updateBusyStyle() {
+      $("log-article").toggleAttribute("data-busy", pending > 0);
+    }
+
     // Saving is slow on GAS, so clear the input at once and report the result in the log.
     async function register(from, to) {
       const text = $("entry").value;
       // The date input is the source of truth. It is written last so that parseEntry's date (null when absent) cannot override it.
       const transaction = { ...parseEntry(text), date: formatDate(readDateInput()), from, to };
-      const summary = `${transaction.date} @${transaction.amount.toLocaleString()} ${transaction.detail} (${from} -> ${to})`;
       const item = document.createElement("li");
-      item.textContent = `🔥登録中 ${summary}`;
+      renderLogItem(item, "🔥登録中", transaction);
       $("log").prepend(item);
+      $("log-article").hidden = false;
+      pending++;
+      updateBusyStyle();
       $("entry").value = "";
       $("entry").focus();
       refresh();
 
       try {
         await gateway.addTransaction(transaction);
-        item.textContent = `✅完了 ${summary}`;
+        renderLogItem(item, "✅完了", transaction);
       } catch (error) {
-        item.textContent = `❌失敗 ${summary}: ${error.message}`;
+        renderLogItem(item, "❌失敗", transaction, error);
         if ($("entry").value === "") $("entry").value = text;
         refresh();
+      } finally {
+        pending--;
+        updateBusyStyle();
       }
     }
 
