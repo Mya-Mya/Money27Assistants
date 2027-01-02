@@ -10,6 +10,7 @@ class GasGateway {
 
   addTransaction(transaction) { return this.#run("addTransaction", transaction); }
   addBankHistory(text) { return this.#run("addBankHistory", text); }
+  addPaypayHistory(text) { return this.#run("addPaypayHistory", text); }
   getKnowledge() { return this.#run("getKnowledge"); }
 }
 
@@ -23,6 +24,11 @@ class FakeGateway {
   addBankHistory(text) {
     console.log("addBankHistory", text);
     return new Promise((resolve) => setTimeout(() => resolve({ added: 3, skipped: 0 }), 1500));
+  }
+
+  addPaypayHistory(text) {
+    console.log("addPaypayHistory", text);
+    return new Promise((resolve) => setTimeout(() => resolve({ added: 2, skipped: 1, ignored: 1 }), 1500));
   }
   getKnowledge() {
     const knowledge = {

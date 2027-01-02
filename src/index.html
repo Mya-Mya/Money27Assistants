@@ -45,6 +45,16 @@
       </form>
       <p id="bank-status" aria-live="polite"></p>
     </article>
+
+    <article>
+      <form id="paypay-import" autocomplete="off">
+        <label>PayPayの取引履歴（CSV）を選択
+          <input type="file" id="paypay-file" accept=".csv,text/csv">
+        </label>
+        <button type="button" id="paypay-submit" class="secondary outline" disabled>追加</button>
+      </form>
+      <p id="paypay-status" aria-live="polite"></p>
+    </article>
   </main>
   <footer class="container">
     <small>Money27Assistants</small>

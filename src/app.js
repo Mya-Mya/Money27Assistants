@@ -173,6 +173,57 @@ bankSubmit.addEventListener("click", async () => {
   }
 });
 
+// PayPay history import. The file is read when chosen. The text is kept on failure so that it can be retried.
+const paypayFile = $("paypay-file");
+const paypaySubmit = $("paypay-submit");
+let paypayText = "";
+
+/**
+ * Read a CSV as UTF-8, or as Shift_JIS when it is not valid UTF-8.
+ * @param {File} file
+ * @returns {Promise<string>}
+ */
+async function readCsvText(file) {
+  const buffer = await file.arrayBuffer();
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder("shift_jis").decode(buffer);
+  }
+}
+
+paypayFile.addEventListener("change", async () => {
+  const [file] = paypayFile.files;
+  paypayText = "";
+  paypaySubmit.disabled = true;
+  if (!file) {
+    $("paypay-status").textContent = "";
+    return;
+  }
+  try {
+    paypayText = await readCsvText(file);
+    paypaySubmit.disabled = false;
+    $("paypay-status").textContent = `${file.name} を読み込みました。`;
+  } catch (error) {
+    $("paypay-status").textContent = `❌読み込み失敗: ${error.message}`;
+  }
+});
+
+paypaySubmit.addEventListener("click", async () => {
+  paypaySubmit.disabled = true;
+  $("paypay-status").textContent = "🔥追加中…";
+  try {
+    const { added, skipped, ignored } = await gateway.addPaypayHistory(paypayText);
+    $("paypay-status").textContent =
+      `✅完了 ${added}件追加、${skipped}件は登録済みのため省略、${ignored}件はポイント付与のため省略`;
+    paypayFile.value = "";
+    paypayText = "";
+  } catch (error) {
+    $("paypay-status").textContent = `❌失敗: ${error.message}`;
+    paypaySubmit.disabled = false;
+  }
+});
+
 // Startup
 writeDateInput(new Date());
 refresh();

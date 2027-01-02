@@ -16,6 +16,11 @@ function addBankHistory(text) {
 }
 
 // Called from the page through google.script.run.
+function addPaypayHistory(text) {
+  return appendPaypayHistoryToLedger(text);
+}
+
+// Called from the page through google.script.run.
 function getKnowledge() {
   return readKnowledge();
 }
