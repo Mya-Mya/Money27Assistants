@@ -116,9 +116,6 @@
       addTransaction(transaction) { return this.#run("addTransaction", transaction); }
       addBankHistory(text) { return this.#run("addBankHistory", text); }
       getKnowledge() { return this.#run("getKnowledge"); }
-      getMergeCandidates() { return this.#run("getMergeCandidates"); }
-      mergeTransactions(candidate) { return this.#run("mergeTransactions", candidate); }
-      dismissMergeCandidate(candidate) { return this.#run("dismissMergeCandidate", candidate); }
     }
 
     // Imitates GasGateway for local development. Nothing is written anywhere.
@@ -132,28 +129,6 @@
         console.log("addBankHistory", text);
         return new Promise((resolve) => setTimeout(() => resolve({ added: 3, skipped: 0 }), 1500));
       }
-
-      #candidates = [{
-        manual: { date: "26.12.14", amount: 1913, detail: "おにぎり", from: "Bank", to: "External", tag: "", bankMemo: "" },
-        bank: { date: "26.12.14", amount: 1913, detail: "", from: "Bank", to: "External", tag: "", bankMemo: "VISAデビット B0673734" },
-      }];
-
-      getMergeCandidates() {
-        return new Promise((resolve) => setTimeout(() => resolve([...this.#candidates]), 1500));
-      }
-
-      mergeTransactions(candidate) {
-        console.log("mergeTransactions", candidate);
-        this.#candidates = this.#candidates.filter((c) => c !== candidate);
-        return new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-
-      dismissMergeCandidate(candidate) {
-        console.log("dismissMergeCandidate", candidate);
-        this.#candidates = this.#candidates.filter((c) => c !== candidate);
-        return new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-
       getKnowledge() {
         const knowledge = {
           transportationFees: [
@@ -288,11 +263,6 @@
     form.addEventListener("submit", (event) => event.preventDefault());
     form.addEventListener("input", refresh);
 
-    // Pairs of a hand-recorded row and a bank row that look like the same payment.
-    function describeRow({ date, amount, detail, from, to, tag, bankMemo }) {
-      return [date, `@${amount.toLocaleString()}`, detail, `(${from} -> ${to})`, tag, bankMemo].filter(Boolean).join(" ");
-    }
-
     // Bank history import. The text is kept on failure so that it can be retried.
     const bankText = $("bank-text");
     const bankSubmit = $("bank-submit");
@@ -304,7 +274,6 @@
         const { added, skipped } = await gateway.addBankHistory(bankText.value);
         $("bank-status").textContent = `✅完了 ${added}件追加、${skipped}件は登録済みのため省略`;
         bankText.value = "";
-        loadMergeCandidates();
       } catch (error) {
         $("bank-status").textContent = `❌失敗: ${error.message}`;
       } finally {

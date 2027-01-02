@@ -1,26 +1,10 @@
 // Merges a bank-imported row and a hand-recorded row that describe the same payment.
 
-// The most days a hand-recorded date and a bank date may differ, for the manual merge on the page.
-const MERGE_WINDOW_DAYS = 7;
-const DISMISSED_PREFIX = "dismissedMerge:";
-const DAY_MS = 86400000;
 const DETAIL_COLOR_MERGED = "#008000";
-const AUTO_MERGE_HANDLER = "autoMergeTransactions";
 
 /**
  * A LedgerTable row. Its date is a Date.
  * @typedef {Transaction} LedgerRow
- */
-
-/**
- * A LedgerRow as the page holds it, with its date as yy.MM.dd text.
- * @typedef {Omit<LedgerRow, "date"> & {date: string}} PageRow
- */
-
-/**
- * @typedef {object} PageMergeCandidate
- * @property {PageRow} manual
- * @property {PageRow} bank
  */
 
 function autoMergeTransactions() {

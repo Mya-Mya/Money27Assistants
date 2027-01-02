@@ -145,18 +145,6 @@ function parseDisplayDate(text, timeZone) {
 }
 
 /**
- * The yy.MM.dd text of a Date, for the page. google.script.run cannot pass Date objects.
- * Any other cell value is returned as text.
- * @param {Date|*} date
- * @param {string} timeZone
- * @returns {string}
- */
-function formatDisplayDate(date, timeZone) {
-  if (!(date instanceof Date)) return String(date);
-  return Utilities.formatDate(date, timeZone, "yy.MM.dd");
-}
-
-/**
  *
  * @param {GoogleAppsScript.Spreadsheet.SpreadsheetApp} spreadsheet
  * @returns {GoogleAppsScript.Spreadsheet.Sheet}
